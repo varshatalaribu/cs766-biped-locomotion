@@ -1,0 +1,7 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
+  "python.terminal.activateEnvironment": true,
+  "files.exclude": { "**/__pycache__": true, "**/.DS_Store": true },
+  "search.exclude": { "pkg/cad_stl": true, "pkg/assets": true, "runs": true, ".venv": true },
+  "files.watcherExclude": { "**/runs/**": true, "**/.venv/**": true, "**/models/**": true }
+}

@@ -1,0 +1,13 @@
+{
+  "task": "walk",
+  "cmd_vx": [
+    0.1,
+    0.3
+  ],
+  "push": true,
+  "push_force": [
+    0.5,
+    2.0
+  ],
+  "randomize": true
+}

@@ -1,0 +1,10 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "Setup environment", "type": "shell", "command": "./setup.sh", "problemMatcher": [] },
+    { "label": "TensorBoard", "type": "shell", "command": "${workspaceFolder}/.venv/bin/tensorboard --logdir runs",
+      "isBackground": true, "problemMatcher": [] },
+    { "label": "Check model (original sanity checks)", "type": "shell",
+      "command": "${workspaceFolder}/.venv/bin/python check_model.py", "options": { "cwd": "${workspaceFolder}/pkg" }, "problemMatcher": [] }
+  ]
+}

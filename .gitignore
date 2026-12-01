@@ -1,0 +1,23 @@
+# Python / local environment
+.venv/
+__pycache__/
+*.log
+.DS_Store
+# VS Code settings are generated from vscode_config/ by setup.sh
+.vscode/
+
+# Training outputs: only the final policies listed in README.md are kept
+runs/
+models/*/checkpoints/
+models/stairs/
+models/stairs_blind/
+models/stand/latest.zip
+models/walk/best_model.zip
+models/turn/best_model.zip
+models/turn/best_vecnormalize.pkl
+models/stairs2/latest.zip
+models/stairs2/vecnormalize.pkl
+
+# Course material and duplicates
+Biped Simulation.zip
+*.docx

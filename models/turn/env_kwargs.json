@@ -1,0 +1,18 @@
+{
+  "task": "walk",
+  "cmd_vx": [
+    0.1,
+    0.25
+  ],
+  "cmd_yaw": [
+    -0.4,
+    0.4
+  ],
+  "yaw_zero_prob": 0.25,
+  "push": true,
+  "push_force": [
+    0.5,
+    2.0
+  ],
+  "randomize": true
+}

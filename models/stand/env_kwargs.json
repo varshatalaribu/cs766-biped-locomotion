@@ -1,0 +1,9 @@
+{
+  "task": "stand",
+  "push": true,
+  "push_force": [
+    1.0,
+    3.0
+  ],
+  "randomize": true
+}
