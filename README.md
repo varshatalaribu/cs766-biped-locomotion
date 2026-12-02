@@ -86,7 +86,3 @@ Command-line equivalent: `bash setup.sh`, then `source .venv/bin/activate`.
   Widening it to ±90° allowed one tumble-style get-up from the back that worked from 1 of 22 back-lying states.
 - **Robustness:** random torso pushes (1–3 N, 0.05–0.15 s) every 2–4 s; random friction (±), torso mass (±10%), servo gain (±15%);
   sensor noise.
-
-## AI usage
-
-AI assistance (Claude) was used during development. The full transcript is included in `ai_transcript/` as required.
