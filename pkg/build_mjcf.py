@@ -23,8 +23,23 @@ Sign conventions (right-hand rule about the joint axis)
              The CAD pose is q = KNEE_CAD_BEND (46.8 deg).
 
 Edit the PARAMETERS block and rerun:  python build_mjcf.py
+
+How the script works (it runs top to bottom, there is no main function)
+  1. PARAMETERS      measured masses, servo torques, servo stiffness, joint limits, timestep.
+  2. Geometry        joint centres in CAD coordinates (ORIGIN) and the CAD -> MuJoCo axis conversion.
+  3. Meshes          each CAD part in PARTS is moved into the frame of the body it belongs to and saved to
+                     assets/; it becomes a visual geom that carries the part's mass.
+  4. Bodies          leg() writes the XML for one leg: hip_roll -> thigh -> shank bodies, their hinge joints,
+                     simple collision shapes (boxes, capsules) and the sole site used by the touch sensor.
+  5. Actuators and sensors   one position servo per joint; IMU, torso, joint and touch sensors.
+  6. Keyframes       the CAD pose, and a "stand" pose found by solve_stand() (centre of mass over the feet).
+  7. Write           hipv5.xml.
+Note: biped_env.py and the trained policies use the hipv5.xml in this folder. Changing a parameter here and
+rebuilding changes the robot, so the policies would need retraining.
 """
 import os, sys, numpy as np, trimesh
+
+os.chdir(os.path.dirname(os.path.abspath(__file__)))   # cad_stl/, assets/ and OUT_XML are next to this script
 
 # ================================================================= PARAMETERS
 MASS = dict(                 # kg, measured
@@ -53,7 +68,8 @@ FRICTIONLOSS  = 0.01         # N.m, dry friction in the gear train (small so the
 
 # --- joint limits, degrees (mechanical, from mesh interference sweeps of the CAD)
 ROLL_ABDUCTION = 30.0        # hip box touches the pelvis at 32 deg
-ROLL_ADDUCTION = 90       # both legs at 20 deg bring the feet into contact; L/R leg collision is enabled as a backstop
+ROLL_ADDUCTION = 90.0        # the feet touch at ~20 deg of adduction (both legs); this wider limit relies on L/R leg
+                             #   collision as the backstop. hipv5.xml and the trained policies use this value.
 HIP_PITCH      = (-45, 45)   # no self-collision anywhere; this is the 180 deg servo travel centred on the CAD pose
 KNEE_BEND      = (0.0, 180.0)    # as specified: straight (0) to fully folded (180). The plates physically
 KNEE_MECH_MAX  = 110.0           #   interfere at 110 deg of bend; set KNEE_BEND = (0, KNEE_MECH_MAX) for sim-to-real.
@@ -63,7 +79,10 @@ FOOT_FRICTION = "1.0 0.02 0.001"
 OUT_XML = "hipv5.xml"
 # =============================================================================
 
+# ---- coordinate helpers
 R = np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]], float)     # cad -> mujoco axes
+# mj: a CAD point or offset (mm) -> MuJoCo axes (m).  fmt: a vector -> "x y z" text for the XML.
+# mirror: a left-side CAD point -> the matching right-side point (the robot is symmetric about CAD x = 95).
 def mj(p_cad):   return (R @ np.asarray(p_cad, float)) / 1000.0
 def fmt(v):      return " ".join(f"{x:.5f}" for x in v)
 def mirror(p):   return (190.0 - p[0], p[1], p[2])           # left -> right, CAD
@@ -82,6 +101,7 @@ SOLE_Z, SOLE_TOP = -453.8, -444.0       # foot shell bottom / top of the flat so
 _t = np.array(ORIGIN["shank"]) - np.array(ORIGIN["thigh"]); _s = np.array(ANKLE_CAD) - np.array(ORIGIN["shank"])
 KNEE_CAD_BEND = float(np.arccos(np.dot(_t, _s) / np.linalg.norm(_t) / np.linalg.norm(_s)))   # rad, 0.817 = 46.8 deg
 
+# servo(k): mass of the servo that drives joint type k ("hip_roll", "hip_pitch" or "knee")
 def servo(k): return MASS[SERVO_AT[k]]
 # CAD object -> (body, mass_kg, asset name).  cad name "~X" = mirror of X about the CAD midplane.
 PARTS = {
@@ -90,7 +110,7 @@ PARTS = {
     "Fusion064":   ("torso", 0.0, "head_wall_right"),
     "Cut147":      ("torso", 0.0, "head_wall_back"),
     "Fusion014":   ("torso", 0.0, "head_wall_front"),
-    "Fusion025":  ("torso", 0.0, "head_wall_top"), # ADDED THE TOP WALL HERE
+    "Fusion025":   ("torso", 0.0, "head_wall_top"),
     "DS3218MG007": ("torso", servo("hip_roll"), "servo_hip_roll_L"),
     "DS3218MG002": ("torso", servo("hip_roll"), "servo_hip_roll_R"),
 
@@ -102,56 +122,64 @@ PARTS = {
     "DS3218MG005": ("hip_roll_R", servo("knee"),      "servo_knee_R"),
 
     "Thgh_L_IN":   ("thigh_L", MASS["thigh_in"],  "thigh_in_L"),
-    "Thgh_L_OUT":   ("thigh_L", MASS["thigh_out"], "thigh_out_L"),
+    "Thgh_L_OUT":  ("thigh_L", MASS["thigh_out"], "thigh_out_L"),
     "Fusion035":   ("thigh_L", 0.0, "knee_axle_a_L"),
     "Fusion050":   ("thigh_L", 0.0, "knee_axle_b_L"),
     "Scale031":    ("thigh_L", 0.0, "knee_cap_L"),
     "Thgh_R_IN":   ("thigh_R", MASS["thigh_in"],  "thigh_in_R"),
-    "Thgh_R_OUT":   ("thigh_R", MASS["thigh_out"], "thigh_out_R"),
+    "Thgh_R_OUT":  ("thigh_R", MASS["thigh_out"], "thigh_out_R"),
     "Part__Mirroring003": ("thigh_R", 0.0, "knee_axle_a_R"),
     "Part__Mirroring004": ("thigh_R", 0.0, "knee_axle_b_R"),
     "Part__Mirroring007": ("thigh_R", 0.0, "knee_cap_R"),
 
-    "Shank_L_IN":   ("shank_L", MASS["shank"], "shank_in_L"),
-    "Shank_L_OUT":   ("shank_L", MASS["shank"], "shank_out_L"),
+    "Shank_L_IN":  ("shank_L", MASS["shank"], "shank_in_L"),
+    "Shank_L_OUT": ("shank_L", MASS["shank"], "shank_out_L"),
     "GT2_20T":     ("shank_L", 0.0, "ankle_pulley_L"),
     "Cylinder131": ("shank_L", 0.0, "ankle_axle_L"),
-    "Foot_L":    ("shank_L", MASS["foot"], "foot_L"),
-    "Shank_R_IN": ("shank_R", MASS["shank"], "shank_in_R"),
+    "Foot_L":      ("shank_L", MASS["foot"], "foot_L"),
+    "Shank_R_IN":  ("shank_R", MASS["shank"], "shank_in_R"),
     "Shank_R_OUT": ("shank_R", MASS["shank"], "shank_out_R"),
     "~GT2_20T":    ("shank_R", 0.0, "ankle_pulley_R"),
     "~Cylinder131":("shank_R", 0.0, "ankle_axle_R"),
-    "Foot_R": ("shank_R", MASS["foot"], "foot_R"),
-    
+    "Foot_R":      ("shank_R", MASS["foot"], "foot_R"),
 }
 
 def body_origin_cad(body):
+    """CAD position (mm) of a body's origin, i.e. its joint centre. Right-side bodies ("..._R") are the
+    mirror image of the left-side joint centres in ORIGIN."""
     if body == "torso": return ORIGIN["torso"]
     base, side = body.rsplit("_", 1)
     return mirror(ORIGIN[base]) if side == "R" else ORIGIN[base]
 
 # ---- meshes, re-expressed in body frames
+# Each CAD part is shifted so that its body's joint centre is the origin, rotated into MuJoCo axes, scaled to
+# metres, and saved as assets/<name>.stl. Its XML is collected per body for the tree below.
 os.makedirs("assets", exist_ok=True)
 mesh_xml, geom_by_body = [], {}
 for cad, (body, m, name) in PARTS.items():
-    try:
-        tm = trimesh.load(f"cad_stl/{cad.lstrip('~')}.stl")
-        v, f = tm.vertices.copy(), tm.faces.copy()
-        if cad.startswith("~"):
-            v[:, 0] = 190.0 - v[:, 0]; f = f[:, ::-1]
-        v = (v - np.array(body_origin_cad(body))) @ R.T / 1000.0
-        trimesh.Trimesh(v, f, process=False).export(f"assets/{name}.stl")
-    except Exception as e:
-        print(f"Warning: Could not process {cad}.stl - {e}")
-        
+    src = f"cad_stl/{cad.lstrip('~')}.stl"
+    if not os.path.exists(src):   # a missing part would leave a broken mesh reference and lose its mass
+        sys.exit(f"error: {src} not found (needed for the '{name}' mesh of body '{body}')")
+    tm = trimesh.load(src)
+    v, f = tm.vertices.copy(), tm.faces.copy()
+    if cad.startswith("~"):       # mirror left -> right, and flip the faces to keep normals outward
+        v[:, 0] = 190.0 - v[:, 0]; f = f[:, ::-1]
+    v = (v - np.array(body_origin_cad(body))) @ R.T / 1000.0
+    trimesh.Trimesh(v, f, process=False).export(f"assets/{name}.stl")
     mesh_xml.append(f'    <mesh name="{name}" file="{name}.stl"/>')
     geom_by_body.setdefault(body, []).append(f'<geom class="visual" mesh="{name}" mass="{m:.4f}"/>')
 
+# rel: position of a child body's origin in its parent's frame (the "pos" of a <body>).
+# in_body: a CAD point expressed in a body's frame (used to place collision shapes and sites).
 def rel(child, parent): return mj(np.array(body_origin_cad(child)) - np.array(body_origin_cad(parent)))
 def in_body(p_cad, body): return mj(np.array(p_cad) - np.array(body_origin_cad(body)))
 def rad(d): return np.radians(d)
 
 def leg(s):
+    """XML for one leg, s = "L" or "R": hip_roll body (hinge about x) -> thigh (hip_pitch, hinge about y)
+    -> shank (knee, hinge about y) with the foot rigidly attached. Each body gets its visual meshes and simple
+    collision shapes: a box for the hip box, capsules for thigh and shank, a thin box for the sole, plus a
+    slightly larger sole site that the touch sensor reads."""
     M = mirror if s == "R" else (lambda p: p)
     ind = lambda n, lines: "\n".join(" " * n + l for l in lines)
     # collision primitives, CAD numbers mapped into each body
@@ -181,23 +209,28 @@ def leg(s):
         </body>
       </body>"""
 
+# ---- torso collision shapes, IMU site, and the starting height
 head_c, head_h = in_body((95, 57.5, 60), "torso"),    (0.0525, 0.095, 0.060)   # 190 x 105 x 120 mm shell, z 0..120
 pelv_c, pelv_h = in_body((95, 57.5, -27.5), "torso"), (0.0475, 0.090, 0.0425)  # 180 x 95 x 85 mm box, z -70..15
 imu = in_body((95, 57.5, 30), "torso")
 cad_z = (ORIGIN["torso"][2] - SOLE_Z) / 1000.0 + 0.002     # torso height with the CAD pose standing on the floor
 
 def actuator(name, key):
+    """XML for the position servo of one joint: stiffness KP and damping KV (divided by gear^2 so they are
+    the same at the joint), torque limited to the servo's rating, control range = joint range x gear."""
     g = KNEE_GEAR if key == "knee" else 1.0
     tq = TORQUE[SERVO_AT[key]]
     lo, hi = {"hip_roll": (-max(ROLL_ABDUCTION, ROLL_ADDUCTION), max(ROLL_ABDUCTION, ROLL_ADDUCTION)),
               "hip_pitch": HIP_PITCH, "knee": KNEE_BEND}[key]
     return (f'    <position name="{name}" joint="{name}" gear="{g}" kp="{KP / g**2:.4f}" kv="{KV / g**2:.4f}" '
             f'forcerange="{-tq:.3f} {tq:.3f}" ctrlrange="{rad(lo) * g:.4f} {rad(hi) * g:.4f}"/>')
+# joint names in actuator order: hip_roll_L, hip_pitch_L, knee_L, hip_roll_R, hip_pitch_R, knee_R
 JOINTS = [f"{j}_{s}" for s in "LR" for j in ("hip_roll", "hip_pitch", "knee")]
 acts = "\n".join(actuator(j, j.rsplit("_", 1)[0]) for j in JOINTS)
 sens = "\n".join(f'    <jointpos name="{j}_pos" joint="{j}"/>\n    <jointvel name="{j}_vel" joint="{j}"/>\n'
                  f'    <actuatorfrc name="{j}_frc" actuator="{j}"/>' for j in JOINTS)
 
+# ---- the whole model; the __CAD__, __STAND_QPOS__ ... placeholders are filled in by the keyframe code below
 xml = f"""<mujoco model="hipv5_biped">
   <!-- Generated by build_mjcf.py from HipV5.FCStd. Units: m, kg, s, rad. x forward, y left, z up.
        Joints: hip_roll (about x), hip_pitch (about y, + = leg back), knee (about y, 0 = straight, + = bend).
@@ -281,10 +314,15 @@ xml = f"""<mujoco model="hipv5_biped">
 """
 
 # ---- keyframes: CAD pose, and a static stand (feet flat, COM over the sole centre)
+# ctrl_of: joint angles -> actuator controls
 def ctrl_of(q):        # joint angles -> actuator ctrl (knee ctrl is the servo-horn angle = gear * knee angle)
     return [q[i] * (KNEE_GEAR if i % 3 == 2 else 1.0) for i in range(6)]
 
 def solve_stand(xml):
+    """Find a static standing pose: feet flat, with the whole robot's centre of mass straight above the soles.
+    For a hip pitch hp the knee is set to KNEE_CAD_BEND - hp, which keeps the soles level; a bisection search
+    (60 halvings) finds the hp that puts the centre of mass over the sole centre.
+    Returns the "stand" keyframe's qpos and ctrl as XML text."""
     import mujoco
     tmp = xml.replace("__CAD__", " ".join(["0"] * 6)).replace("__CADCTRL__", " ".join(["0"] * 6))
     tmp = tmp.replace("__STAND_QPOS__", " ".join(["0"] * 13)).replace("__STAND_CTRL__", " ".join(["0"] * 6))
@@ -292,7 +330,7 @@ def solve_stand(xml):
     def pose(hp):                                   # level sole: knee = KNEE_CAD_BEND - hip_pitch
         leg = [0.0, hp, KNEE_CAD_BEND - hp]
         return leg + leg
-    def com_err(hp):
+    def com_err(hp):                                # (COM x - sole x, sole height) for this hip pitch
         d.qpos[:] = [0, 0, cad_z, 1, 0, 0, 0] + pose(hp); mujoco.mj_forward(m, d)
         gid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "sole_L")
         return d.subtree_com[1][0] - d.geom_xpos[gid][0], d.geom_xpos[gid][2]
@@ -302,11 +340,13 @@ def solve_stand(xml):
         if com_err(mid)[0] > 0: hi = mid      # COM ahead of the sole: swing the leg forward (lower hip_pitch)
         else: lo = mid
     hp = 0.5 * (lo + hi); e, sole_z = com_err(hp)
+    # torso height that puts the bottom of the soles 1 mm above the floor
     z = cad_z - (sole_z - 0.5 * (SOLE_TOP - SOLE_Z) / 1000) + 0.001
     q = pose(hp)
     print(f"stand pose: hip_pitch={np.degrees(hp):.1f} deg, knee bend={np.degrees(q[2]):.1f} deg, torso z={z:.4f} m, COM offset {e*1000:.2f} mm")
     return " ".join(f"{v:.5f}" for v in [0, 0, z, 1, 0, 0, 0] + q), " ".join(f"{v:.5f}" for v in ctrl_of(q))
 
+# ---- fill in the keyframes and write the file
 cad_q = [0.0, 0.0, KNEE_CAD_BEND] * 2
 xml_out = xml.replace("__CAD__", " ".join(f"{v:.5f}" for v in cad_q)).replace("__CADCTRL__", " ".join(f"{v:.5f}" for v in ctrl_of(cad_q)))
 qs, cs = solve_stand(xml_out)

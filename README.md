@@ -40,23 +40,28 @@ Command-line equivalent: `bash setup.sh`, then `source .venv/bin/activate`.
 | Train turning (bonus) | `python train.py --task turn --init models/walk/latest.zip --keep-std --lr 1e-4` |
 | Record the turning demo | `python play.py models/turn/latest.zip --turn-demo --record videos/turn_demo.mp4 --seconds 25` |
 | Train stair climbing (bonus) | `python train.py --task stairs --init models/walk/latest.zip --keep-std --lr 1e-4` |
-| Improve the stairs policy (round 2) | `python train.py --task stairs --name stairs2 --init models/stairs/latest.zip --keep-std --lr 5e-5` |
+| Improve the stairs policy further | `python train.py --task stairs --name stairs3 --init models/stairs2/best_model.zip --keep-std --lr 5e-5` |
 | Record the stairs demo | `python play.py models/stairs2/best_model.zip --demo --no-stop --stairs 2.5 --record videos/stairs_demo.mp4 --seconds 25` |
 | Watch training curves | Run task **TensorBoard**, open http://localhost:6006 |
 | Original model checks | `cd pkg && python check_model.py` |
 
 `play.py` prints the number of foot touchdowns (steps), the distance walked, and whether the robot fell.
 
+`--resume` continues a run with its saved learning rate and environment settings (`env_kwargs.json` next to the model);
+pass `--lr` to change the learning rate. `--init` starts a new run on `--task` from another policy's weights.
+`--task stairs` uses the round-2 settings described under Method (`stairs2`); round 1 (`models/stairs`, not in the repo)
+was trained with steps of 0–2.5 cm and started from `models/walk/latest.zip`.
+
 ## Files
 
 | Path | Purpose |
 |---|---|
 | `pkg/hipv5.xml` | MuJoCo model (provided, unmodified) |
-| `pkg/hipv5_stairs.xml` | Modified model: the same robot plus a 6-step staircase (2 cm steps, 20 cm deep). Training builds variants with 0–2.5 cm steps the same way (`biped_env.stairs_xml`) |
+| `pkg/hipv5_stairs.xml` | Modified model: the same robot plus a 6-step staircase (2 cm steps, 20 cm deep). Training builds variants with 0–3 cm steps the same way (`biped_env.stairs_xml`) |
 | `biped_env.py` | Gymnasium environment: residual control on a gait clock, push disturbances, domain randomization, anti-sliding rewards |
 | `train.py` | PPO training with parallel environments, observation normalization, checkpoints, evaluation |
 | `play.py` | Playback: mp4 recording or live viewer |
-| `models/<run>/` | Trained policies. Each `.zip` is used with its observation scaling (`best_model.zip` + `best_vecnormalize.pkl`, `latest.zip` + `vecnormalize.pkl`; `play.py` picks the right one) and `env_kwargs.json`. Only the final policies are in the repo; training checkpoints are not |
+| `models/<run>/` | Trained policies. Each `.zip` is used with its observation scaling (`best_model.zip` + `best_vecnormalize.pkl`, `latest.zip` + `vecnormalize.pkl`; `play.py` picks the right one. `models/stand` has no `best_vecnormalize.pkl`, so its `vecnormalize.pkl` is used and a warning is printed) and `env_kwargs.json`. Only the final policies are in the repo; training checkpoints are not |
 | `runs/` | TensorBoard logs (created by training; not in the repo) |
 
 ## Method
