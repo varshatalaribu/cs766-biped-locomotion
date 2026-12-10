@@ -1,0 +1,6 @@
+{
+  "task": "recover",
+  "push": false,
+  "randomize": true,
+  "max_steps": 400
+}

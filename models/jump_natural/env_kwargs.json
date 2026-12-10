@@ -1,0 +1,12 @@
+{
+  "task": "jump",
+  "jump_style": "natural",
+  "push": false,
+  "randomize": true,
+  "max_steps": 250,
+  "jump_time": [
+    0.6,
+    2.0
+  ],
+  "jump_prob": 0.9
+}

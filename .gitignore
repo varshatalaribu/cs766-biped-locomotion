@@ -11,6 +11,9 @@ runs/
 models/*/checkpoints/
 models/stairs/
 models/stairs_blind/
+models/jump/
+models/jump2/
+models/jump_natural/vecnormalize.pkl
 models/stand/latest.zip
 models/walk/best_model.zip
 models/turn/best_model.zip
@@ -21,3 +24,6 @@ models/stairs2/vecnormalize.pkl
 # Course material and duplicates
 Biped Simulation.zip
 *.docx
+
+# Scratch
+Claude outputs/

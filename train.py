@@ -4,7 +4,7 @@ Train a PPO policy for the HipV5 biped.
 This file is Stage 3 of the pipeline. It runs many copies of BipedEnv (biped_env.py) in parallel, normalizes
 their observations and rewards, and trains a neural-network controller with PPO (Proximal Policy Optimization,
 from Stable-Baselines3). Skills are trained in order, each starting from the previous one:
-stand -> walk -> turn, and walk -> stairs -> stairs2.
+stand -> walk -> turn, walk -> stairs -> stairs2, and stand -> jump.
 
   python train.py --task stand                      # balance + push recovery (~15-30 min)
   python train.py --task walk --init models/stand/best_model.zip   # forward walking, warm start (a few hours)
@@ -13,6 +13,12 @@ stand -> walk -> turn, and walk -> stairs -> stairs2.
   python train.py --task turn --init models/walk/latest.zip --keep-std --lr 1e-4    # turning (bonus)
   python train.py --task stairs --init models/walk/latest.zip --keep-std --lr 1e-4  # stair climbing (bonus)
   python train.py --task stairs --name stairs3 --init models/stairs2/best_model.zip --keep-std --lr 5e-5  # more stairs
+  python train.py --task jump --init models/stand/best_model.zip --keep-std --steps 2e7   # jumping (bonus)
+  python train.py --task jump --name jump3 --init models/jump2/best_model.zip --keep-std --lr 1e-4 --steps 5e6  # cleaner landing
+  python train.py --task jump_natural --init models/stand/best_model.zip --keep-std   # natural-looking squat jump
+  python train.py --task snow --init models/walk/latest.zip --keep-std --lr 1e-4   # walking on snow (extra)
+  python train.py --task slope --init models/stairs2/best_model.zip --keep-std --lr 1e-4   # walking over a hill (extra)
+  python train.py --task recover                   # fall recovery, original robot (long: stop with Ctrl+C any time)
 
 --resume  continues the same run: same weights, optimizer, normalizer, learning rate and environment settings
           (env_kwargs.json next to the model). Pass --lr to change the learning rate.
@@ -32,12 +38,13 @@ import os
 import pickle
 
 import numpy as np
+import torch
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback, CallbackList, CheckpointCallback, EvalCallback
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
 
-from biped_env import BipedEnv, OBS, OBS_BASE
+from biped_env import BipedEnv, OBS, OBS_BASE, RESIDUAL_SCALE
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_LR, DEFAULT_TARGET_KL = 3e-4, 0.03
@@ -57,7 +64,30 @@ TASKS = {
                     stair_heights=(0.0, 0.015, 0.02, 0.02, 0.025, 0.025, 0.03, 0.03),
                     stair_start=(-0.5, 1.3), mode_probs=(0.35, 0.05), height_scan=True,
                     cmd_vx=(0.15, 0.25), push=True, push_force=(0.5, 1.5), randomize=True), 1e7),
+    # stand, jump once 0.6-2 s in (90% of episodes), land and stand until the episode ends at 5 s; no pushes
+    "jump": (dict(task="jump", push=False, randomize=True, max_steps=250, jump_time=(0.6, 2.0), jump_prob=0.9), 1e7),
+    # the same with the natural squat-jump reference (torso level, legs parallel) and posture rewards
+    "jump_natural": (dict(task="jump", jump_style="natural", push=False, randomize=True, max_steps=250,
+                          jump_time=(0.6, 2.0), jump_prob=0.9), 2e7),
+    # walking on snow: slippery (foot-floor friction 0.2-0.6, drawn per episode) and slightly soft;
+    # fine-tuned from the walk policy, which falls on snow below friction ~0.4
+    "snow": (dict(task="walk", terrain="snow", snow_friction=(0.2, 0.25, 0.3, 0.4, 0.5, 0.6), cmd_vx=(0.10, 0.25),
+                  push=True, push_force=(0.5, 1.5), randomize=True), 1e7),
+    # walking over a hill (ramp up, flat top, ramp down; angle drawn per episode, weighted toward steep) with the
+    # height scan; starts anywhere from before the hill to partway down; fine-tuned from the stairs policy
+    "slope": (dict(task="walk", terrain="slope", slope_angles=(0.0, 4.0, 6.0, 8.0, 8.0, 10.0, 10.0, 12.0),
+                   stair_start=(-0.5, 2.8), mode_probs=(0.35, 0.05), height_scan=True,
+                   cmd_vx=(0.15, 0.25), push=True, push_force=(0.5, 1.5), randomize=True), 1e7),
+    # Fall recovery on the ORIGINAL robot. Starts lying face down and follows the reference get-up found by
+    # search (biped_env.RECOVER_PLAN) with a +-45 deg residual on top; 8 s episodes. Needs a long run.
+    "recover": (dict(task="recover", push=False, randomize=True, max_steps=400), 1e8),
+    # same task, continued from an earlier recover run with less exploration noise (polish)
+    "recover2": (dict(task="recover", push=False, randomize=True, max_steps=400), 3e7),
 }
+# starting exploration noise (log of the action std) for tasks trained from scratch; default -2 (std ~0.14)
+TASK_LOG_STD = {"recover": -1.6}          # std ~0.2: enough to explore without wrecking the warm start
+# entropy bonus, default 0. recover: keeps the noise from collapsing before a way up is found
+TASK_ENT = {"recover": 0.001}
 
 
 def normalizer_path(model_path):
@@ -93,14 +123,15 @@ class SaveVecNormalize(BaseCallback):
         return True
 
 
-def make_callbacks(name, mdir, eval_env, n_envs):
+def make_callbacks(name, mdir, eval_env, n_envs, steps=0):
     """The three things saved during training:
       checkpoints/<name>_<steps>_steps.zip   every ~200k env steps (a history to go back to)
       best_model.zip + best_vecnormalize.pkl whenever 10 evaluation episodes beat the best mean reward so far
       vecnormalize.pkl                       every ~50k env steps (the scaling that goes with latest.zip)"""
     every = max(50_000 // n_envs, 1)          # callbacks count calls, one per vectorized step: ~50k env steps
     return CallbackList([
-        CheckpointCallback(every * 4, os.path.join(mdir, "checkpoints"), name_prefix=name),
+        # long runs (> 3e7 steps) keep a checkpoint every ~5M steps instead, to save disk space
+        CheckpointCallback(every * (100 if steps > 3e7 else 4), os.path.join(mdir, "checkpoints"), name_prefix=name),
         EvalCallback(eval_env, best_model_save_path=mdir, eval_freq=every, n_eval_episodes=10,
                      deterministic=True, verbose=1,
                      callback_on_new_best=SaveVecNormalize(os.path.join(mdir, "best_vecnormalize.pkl"))),
@@ -156,6 +187,8 @@ def rescale_for_new_task(venv, kw, keep_std):
                 _, vx, yaw, g = probe.schedule.pop(0)
                 probe.set_command(vx, yaw, g)
             probe.phase = rng.uniform() if probe.cmd[2] > 0.5 else 0.0   # any point of the gait cycle
+            if probe.task == "jump":                                     # any point of a jump, or none
+                probe.set_jump_progress(rng.uniform(-0.5, 1.0))
             samples.append(probe._obs())
     samples = np.array(samples)
     new_mean, new_var = samples.mean(0), samples.var(0)
@@ -202,15 +235,27 @@ def new_model(venv, a, logdir):
     n_steps = 512 if a.n_envs >= 4 else 2048                  # rollout length per env
     return PPO("MlpPolicy", venv, n_steps=n_steps, batch_size=max(64, n_steps * a.n_envs // 4), n_epochs=5,
                learning_rate=a.lr or DEFAULT_LR, target_kl=a.target_kl or DEFAULT_TARGET_KL,
-               gamma=0.99, gae_lambda=0.95, clip_range=0.2, ent_coef=0.0, vf_coef=0.5, max_grad_norm=1.0,
-               policy_kwargs=dict(net_arch=dict(pi=[256, 256], vf=[256, 256]), log_std_init=-2.0),
+               gamma=0.99, gae_lambda=0.95, clip_range=0.2, ent_coef=TASK_ENT.get(a.task, 0.0),
+               vf_coef=0.5, max_grad_norm=1.0,
+               policy_kwargs=dict(net_arch=dict(pi=[256, 256], vf=[256, 256]),
+                                  log_std_init=TASK_LOG_STD.get(a.task, -2.0)),
                tensorboard_log=logdir, seed=a.seed, verbose=1, device="cpu")
 
 
-def warm_start_weights(model, src, keep_std):
+def warm_start_weights(model, src, keep_std, act_ratio=None):
     """Copy the weights of the policy in `src` into `model`. New inputs (height scan) get zero first-layer
-    weights, so the warm-started network acts exactly like the source policy until it learns to use them."""
+    weights, so the warm-started network acts exactly like the source policy until it learns to use them.
+    act_ratio (new action scale / old one, per joint) shrinks the output layer by the same factor when the new
+    task turns the actions into larger joint movements, so the warm-started policy starts out moving the joints
+    exactly as before and can still grow into the wider range."""
     params = PPO.load(src, device="cpu").get_parameters()
+    if act_ratio is not None and np.any(act_ratio != 1.0):
+        inv = torch.as_tensor(1.0 / act_ratio, dtype=torch.float32)
+        for k in ("action_net.weight", "action_net.bias"):
+            if k in params["policy"]:
+                w = params["policy"][k]
+                params["policy"][k] = w * (inv[:, None] if w.dim() == 2 else inv)
+        print(f"warm start: output layer scaled by {np.round(1 / act_ratio, 3)} to match the new action range")
     if not keep_std:
         params["policy"].pop("log_std", None)              # fresh exploration noise for a new task
     target = model.policy.state_dict()
@@ -245,7 +290,7 @@ def parse_args():
     p.add_argument("--task", choices=list(TASKS), default="stand")
     p.add_argument("--name", default=None, help="run name (default: task)")
     p.add_argument("--steps", type=float, default=None,
-                   help="env steps to train (default: 3e6 stand, 2e7 walk, 1e7 turn/stairs)")
+                   help="env steps to train (default: 3e6 stand, 2e7 walk/jump_natural, 1e7 turn/stairs/jump)")
     p.add_argument("--n-envs", type=int, default=max(1, min(16, mp.cpu_count() - 1)))
     src = p.add_mutually_exclusive_group()
     src.add_argument("--resume", default=None, help="continue training this .zip (same run settings)")
@@ -299,10 +344,11 @@ def main():
     else:
         model = new_model(venv, a, logdir)
         if a.init:
-            warm_start_weights(model, a.init, a.keep_std)
+            scale = BipedEnv(**run_env_kwargs(a)).residual_scale / np.full(6, RESIDUAL_SCALE)
+            warm_start_weights(model, a.init, a.keep_std, scale)
 
     try:
-        model.learn(total_timesteps=steps, callback=make_callbacks(name, mdir, eval_env, a.n_envs),
+        model.learn(total_timesteps=steps, callback=make_callbacks(name, mdir, eval_env, a.n_envs, steps),
                     tb_log_name=name, reset_num_timesteps=not a.resume, progress_bar=False)
     finally:   # also on Ctrl+C
         model.save(os.path.join(mdir, "latest"))

@@ -1,93 +1,140 @@
-# CS 766 Term Project: HipV5 Biped Locomotion (Deep RL)
+# HipV5 Biped Locomotion with Deep Reinforcement Learning
 
-PPO controller (Stable-Baselines3) for the HipV5 6-DOF biped in MuJoCo: standing, walking with push recovery,
-turning and stair climbing, each shown in `videos/`.
+This project trains control policies for the HipV5 6-DOF biped robot in MuJoCo. A single PPO
+(Stable-Baselines3) setup is used for every behaviour: standing, walking with push recovery, turning, stair
+climbing, jumping, and getting back up after a fall. Two additional environments, a snow-covered floor and a
+hill, test the same walking controller under harder conditions. All policies run on the provided robot model
+`pkg/hipv5.xml` without changes to its structure.
+
+## Setup
+
+The project requires Python 3.10 or newer. On macOS, install it with `brew install python@3.12` if needed.
+
+Clone the repository and run the setup script:
+
+```
+git clone https://github.com/varshatalaribu/cs766-biped-locomotion.git
+cd cs766-biped-locomotion
+bash setup.sh
+```
+
+`setup.sh` creates a local virtual environment in `.venv/`, installs everything from `requirements.txt`, and
+copies `vscode_config/` into `.vscode/` for the VS Code run configurations. Activate the environment before
+running anything:
+
+```
+source .venv/bin/activate
+```
+
+In VS Code, select the interpreter with **Cmd+Shift+P > Python: Select Interpreter > ./.venv**. Check the
+installation with `python biped_env.py`, which runs a self-test of every task and terrain.
 
 ## Results
 
-All numbers are from autonomous runs with random torso pushes, measured with `play.py` / the evaluation scripts.
+Each policy was evaluated over repeated autonomous runs with randomised physics and random torso pushes. No
+manual input or repositioning is used at any point.
 
-| Skill | Policy in this repo | Result |
+| Behaviour | Policy | Result |
 |---|---|---|
-| Stand | `models/stand/best_model.zip` | 20 s with random pushes, no fall, 1 cm drift |
-| Walk + push recovery (mandatory) | `models/walk/latest.zip` | 11/11 runs without a fall; ~4.3 m in 22 s (~91 steps), stand → walk with one controller |
-| Turn (bonus) | `models/turn/latest.zip` | +96° left / −121° right in 15 s at a 0.4 rad/s command (no hip-yaw joint, so turning is slower than commanded) |
-| Stairs (bonus) | `models/stairs2/best_model.zip` | 6-step staircase: 2.0 cm 20/20, 2.5 cm 19/20, 3.0 cm 16/20 reached the top without falling |
-| Fall recovery (bonus) | — | Not feasible with the model's ±45° hip-pitch range (see Method) |
+| Stand | `models/stand/best_model.zip` | 20 s under random pushes, no fall, 1 cm drift |
+| Walk and push recovery | `models/walk/latest.zip` | 11/11 runs without falling, ~91 steps over 4.3 m |
+| Turn | `models/turn/latest.zip` | +96° left, −121° right in 15 s |
+| Stairs | `models/stairs2/best_model.zip` | 2.0 cm steps 20/20, 2.5 cm 19/20, 3.0 cm 16/20 |
+| Jump | `models/jump_natural/best_model.zip` | 60/60 landings standing, 0.13 s fully airborne |
+| Fall recovery | `models/recover3/best_model.zip` | 18/20 get-ups from lying face down |
+| Walking on snow | `models/snow/latest.zip` | 9/10 runs on packed snow, where the flat-ground policy manages 0/10 |
+| Walking up a hill | `models/slope/latest.zip` | 9/10 reach the top of a 10° ramp |
 
-Demo videos: `videos/stand.mp4`, `videos/walk_demo.mp4`, `videos/turn_demo.mp4`, `videos/stairs_demo.mp4`.
+Videos of each behaviour are in `videos/`.
 
-## Setup (macOS, VS Code)
+## Running the experiments
 
-1. Open this folder in VS Code (**File > Open Folder…**). Install the recommended extensions when prompted.
-2. Open the VS Code terminal (**Ctrl+`**) and run `bash setup.sh` once. It creates `.venv/`, installs everything from
-   `requirements.txt`, and copies `vscode_config/` into `.vscode/` (run configurations and tasks).
-   Needs Python 3.10+. If setup says it's missing: `brew install python@3.12`.
-3. **Cmd+Shift+P > Python: Select Interpreter > ./.venv**.
+Run these commands from the repository root with the environment activated.
 
-Command-line equivalent: `bash setup.sh`, then `source .venv/bin/activate`.
+### Playback and video
 
-## Running (Run and Debug panel, or the commands below)
+Watch a policy in a live 3D viewer (macOS requires `mjpython`):
 
-| Goal | Command |
-|---|---|
-| Test the environment | `python biped_env.py` |
-| Train standing / push recovery | `python train.py --task stand` |
-| Train walking (warm start) | `python train.py --task walk --init models/stand/best_model.zip` |
-| Record the demo video | `python play.py models/walk/latest.zip --demo --no-stop --record videos/walk_demo.mp4 --seconds 25` |
-| Fine-tune a policy (stable settings) | `python train.py --task walk --name walk2 --resume models/walk/latest.zip --lr 1e-4 --steps 5e6` |
-| Live 3D viewer | `mjpython play.py models/walk/latest.zip --viewer` (macOS needs `mjpython`) |
-| Train turning (bonus) | `python train.py --task turn --init models/walk/latest.zip --keep-std --lr 1e-4` |
-| Record the turning demo | `python play.py models/turn/latest.zip --turn-demo --record videos/turn_demo.mp4 --seconds 25` |
-| Train stair climbing (bonus) | `python train.py --task stairs --init models/walk/latest.zip --keep-std --lr 1e-4` |
-| Improve the stairs policy further | `python train.py --task stairs --name stairs3 --init models/stairs2/best_model.zip --keep-std --lr 5e-5` |
-| Record the stairs demo | `python play.py models/stairs2/best_model.zip --demo --no-stop --stairs 2.5 --record videos/stairs_demo.mp4 --seconds 25` |
-| Watch training curves | Run task **TensorBoard**, open http://localhost:6006 |
-| Original model checks | `cd pkg && python check_model.py` |
+```
+mjpython play.py models/walk/latest.zip --viewer
+```
 
-`play.py` prints the number of foot touchdowns (steps), the distance walked, and whether the robot fell.
+Record a video instead:
 
-`--resume` continues a run with its saved learning rate and environment settings (`env_kwargs.json` next to the model);
-pass `--lr` to change the learning rate. `--init` starts a new run on `--task` from another policy's weights.
-`--task stairs` uses the round-2 settings described under Method (`stairs2`); round 1 (`models/stairs`, not in the repo)
-was trained with steps of 0–2.5 cm and started from `models/walk/latest.zip`.
+```
+python play.py models/walk/latest.zip --demo --no-stop --record videos/walk_demo.mp4 --seconds 25
+python play.py models/turn/latest.zip --turn-demo --record videos/turn_demo.mp4 --seconds 25
+python play.py models/stairs2/best_model.zip --demo --no-stop --stairs 2.5 --record videos/stairs_demo.mp4 --seconds 25
+python play.py models/jump_natural/best_model.zip --jump-demo --record videos/jump_natural_demo.mp4 --seconds 12
+python play.py models/recover3/best_model.zip --record videos/recover_demo.mp4 --seconds 10
+python play.py models/snow/latest.zip --demo --snow 0.4 --record videos/snow_demo.mp4 --seconds 20
+python play.py models/slope/latest.zip --demo --no-stop --no-push --slope 8 --record videos/slope_demo.mp4 --seconds 17
+```
 
-## Files
+`play.py` prints the number of foot touchdowns, the distance walked, and whether the robot fell.
 
-| Path | Purpose |
-|---|---|
-| `pkg/hipv5.xml` | MuJoCo model (provided, unmodified) |
-| `pkg/hipv5_stairs.xml` | Modified model: the same robot plus a 6-step staircase (2 cm steps, 20 cm deep). Training builds variants with 0–3 cm steps the same way (`biped_env.stairs_xml`) |
-| `biped_env.py` | Gymnasium environment: residual control on a gait clock, push disturbances, domain randomization, anti-sliding rewards |
-| `train.py` | PPO training with parallel environments, observation normalization, checkpoints, evaluation |
-| `play.py` | Playback: mp4 recording or live viewer |
-| `models/<run>/` | Trained policies. Each `.zip` is used with its observation scaling (`best_model.zip` + `best_vecnormalize.pkl`, `latest.zip` + `vecnormalize.pkl`; `play.py` picks the right one. `models/stand` has no `best_vecnormalize.pkl`, so its `vecnormalize.pkl` is used and a warning is printed) and `env_kwargs.json`. Only the final policies are in the repo; training checkpoints are not |
-| `runs/` | TensorBoard logs (created by training; not in the repo) |
+### Training
 
-## Method
+Standing is trained first; every other walking behaviour is fine-tuned from an earlier policy.
 
-- **Action:** 6 joint-angle residuals (±25°) added to a reference trajectory. "Stand" uses the stand keyframe; "walk" uses a
-  stepping rhythm (lateral hip-roll sway, swing knee/hip lift, 0.5 s period). Targets go to the model's position servos.
-- **Observation (37):** torso up-vector, gyro, joint positions and velocities, previous action, body-frame velocity,
-  foot contacts, gait clock (sin/cos), command (vx, yaw rate, gait on/off), reference offsets.
-- **Reward:** upright, height, velocity tracking, contact-follows-clock, swing-foot clearance, penalties for foot slip,
-  lateral drift, torque and jerky actions. A fall ends the episode with a −10 penalty.
-- **One controller for everything:** the walking policy is trained on episodes that stand the whole time, walk the whole
-  time, or stand → start walking → stop, with the command (vx, yaw rate, gait on/off) as input. `--demo` shows
-  stand 3 s → walk → stand 3 s with random pushes, with no manual intervention.
-- **Turning (bonus):** the robot has no hip-yaw joint, so turning has to come from uneven stride and hip-roll
-  timing. The walking policy is fine-tuned with turn-rate commands in ±0.4 rad/s (25% straight), changing
-  direction mid-walk, and rewarded for matching the commanded yaw rate.
-- **Stairs (bonus):** the walking policy is fine-tuned on a 6-step staircase whose step height is drawn per
-  episode from {0, 1, 1.5, 2, 2.5} cm. Body height, swing-foot clearance and the fall check are measured from the
-  ground under the robot. A blind policy (no terrain sensing) tripped on step edges and did not improve with
-  training, so the stairs policy also gets a 5-point height scan (terrain height 5 cm behind to 20 cm ahead,
-  relative to the ground under the robot). It is warm-started from the walking policy with zero first-layer
-  weights for the new inputs, so it starts out acting exactly like the walking policy. A second round
-  (`stairs2`) weights the step heights toward 2–3 cm, starts a third of episodes partway up the stairs, and
-  makes 60% of episodes stand-then-walk, to practise the transition where several falls happened.
-- **Fall recovery (investigated, not feasible as modelled):** 60 simulated falls (22 back, 29 front, 9 side) and a
-  cross-entropy search over joint-target sequences found no way to stand up with the model's ±45° hip-pitch range.
-  Widening it to ±90° allowed one tumble-style get-up from the back that worked from 1 of 22 back-lying states.
-- **Robustness:** random torso pushes (1–3 N, 0.05–0.15 s) every 2–4 s; random friction (±), torso mass (±10%), servo gain (±15%);
-  sensor noise.
+```
+python train.py --task stand
+python train.py --task walk  --init models/stand/best_model.zip
+python train.py --task turn  --init models/walk/latest.zip --keep-std --lr 1e-4
+python train.py --task stairs --init models/walk/latest.zip --keep-std --lr 1e-4
+python train.py --task snow  --init models/walk/latest.zip --keep-std --lr 1e-4
+python train.py --task slope --init models/stairs2/best_model.zip --keep-std --lr 1e-4
+python train.py --task jump_natural --init models/stand/best_model.zip --keep-std
+python train.py --task recover
+```
+
+`--init` starts a new run from another policy's weights; `--keep-std` preserves its exploration level;
+`--resume` continues a run with its saved settings. Training writes to `models/<run>/` and TensorBoard logs to
+`runs/`. Each policy must be loaded with the observation scaling saved beside it, which `play.py` handles
+automatically.
+
+Fall recovery is trained in three stages, each continuing from the last at a lower learning rate:
+
+```
+python train.py --task recover
+python train.py --task recover --name recover2 --init models/recover/best_model.zip --keep-std --lr 1e-4 --steps 3e7
+python train.py --task recover --name recover3 --init models/recover2/best_model.zip --keep-std --lr 1e-4 --steps 1e7
+```
+
+## How it works
+
+The policy outputs six joint-angle offsets that are added to a reference pose and sent to the robot's position
+servos, rather than commanding joint angles directly. Standing uses a fixed reference pose, walking uses a
+stepping rhythm driven by a gait clock, and jumping and fall recovery use fixed motion sequences found by
+search. The observation has 37 values: torso orientation and rotation rate, joint positions and velocities, the
+previous action, body-frame velocity, foot contacts, the gait clock, and the commanded speed and turn rate.
+Rewards combine staying upright and at the right height with tracking the commanded velocity, keeping foot
+contacts in step with the gait clock, and penalties for slipping, drifting sideways, and jerky motion.
+
+Each policy is trained with randomised friction, torso mass, and servo gain, with sensor noise and random torso
+pushes, so it does not depend on exact physics values.
+
+Stairs and hills add a five-point height scan of the ground ahead of the robot. A policy without it tripped on
+step edges and did not improve with training.
+
+Jumping and fall recovery both begin with a cross-entropy search over sequences of joint targets, run on the
+simulator without any policy. For jumping, the search finds a crouch-and-extend motion that leaves the ground
+but cannot land upright. For fall recovery, it finds a motion that rolls the robot from lying face down into an
+upright crouch and then throws it to standing height, overshooting and toppling over. In both cases the policy
+is then trained to correct that motion, which is what turns an unreliable open-loop trajectory into a
+repeatable behaviour.
+
+## Repository layout
+
+```
+biped_env.py   MuJoCo environment: tasks, terrains, rewards, randomisation
+train.py       PPO training with parallel environments and checkpointing
+play.py        Playback: live viewer or video recording
+pkg/           Robot model (hipv5.xml) and the staircase variant
+models/        Trained policies, each with its observation scaling and settings
+videos/        Recorded demonstrations
+runs/          TensorBoard logs
+```
+
+Snow floors and hills are generated at runtime by `biped_env.py` from the base model, so only the staircase
+variant is stored as a separate file.
