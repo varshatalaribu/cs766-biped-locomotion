@@ -20,6 +20,10 @@ Tasks
   jump  : stand, then jump once (or at the times given) and land back in the stand pose. The reference is a
           4-pose jump found by a search over joint-target sequences (JUMP_POSES); the policy learns the corrections,
           mostly for the landing. Rewarded for time with no part of the robot touching the floor and for landing upright.
+  flip  : a backflip from standing. Follows the reference take-off found by search (FLIP_PLAN) with a residual
+          on top, and has to come down on its feet. The policy is rewarded for rotation accumulated while
+          airborne and for standing afterwards, with the standing bonus scaled by how much of the full turn it
+          completed - so neither spinning without landing nor landing without spinning pays.
   recover : fall recovery on the original robot. Episodes start with a fall: shoved over from standing in a
           random direction, or dropped in a random lying pose. The policy controls the joints over their whole range
           (not small corrections around a reference) and is rewarded for getting upright and back to standing
@@ -69,6 +73,27 @@ RECOVER_KICK = ((0.5, 3.0), (1.0, 7.0))   # torso speed (m/s) and spin (rad/s) t
 RECOVER_STARTS = (0.6, 0.25, 0.15)
 # Balanced crouches: (torso pitch, 6 joint angles), found by searching for poses that stand only on the soles
 # with the centre of mass over the feet, from standing down to a 23 cm crouch (see README).
+# ----------------------------------------------------------------------------- backflip
+# Reference take-off found by a cross-entropy search from standing: [6 joint angles (deg), seconds to move there].
+# Tuned inside this environment at the policy's own 50 Hz. The tuck matters: folding the legs in mid-air cuts
+# the robot's pitch inertia to ~57% of standing, so the same push off the ground spins it 1.75x faster. Without
+# a tuck the best take-off found turns ~245 deg; with one it turns ~377 deg, past the 360 a flip needs. Open
+# loop it still lands on its back, so the policy has to keep the turn and come down on its feet.
+FLIP_PLAN = np.array([
+    [  30.0, -45.0, 117.7,   4.5, -27.7, 113.8, 0.020],   # crouch
+    [ -17.1,  45.0,   0.0,  -2.3,  45.0,   0.2, 0.400],   # drive up and back
+    [  30.0, -45.0, 180.0, -30.0, -45.0, 129.7, 0.128],   # tuck: fold the legs in to spin faster
+    [  30.0, -45.0, 180.0, -16.5, -40.2, 180.0, 0.394],   # hold the tuck through the turn
+    [  30.0, -20.0,  62.1,  17.2, -26.4,  84.0, 0.121],   # open out
+    [  28.7, -38.9,  42.6, -26.3, -21.4,  13.6, 0.400]])  # reach for the ground
+FLIP_PLAN_Q = np.radians(FLIP_PLAN[:, :6])
+FLIP_PLAN_N = np.maximum(1, np.round(FLIP_PLAN[:, 6] / DT)).astype(int)
+FLIP_START = 10                       # policy steps of standing still before the take-off begins
+FLIP_PLAN_END = FLIP_START + int(FLIP_PLAN_N.sum())
+FLIP_SCALE = np.radians(45.0)         # how far the policy can move each joint from the reference
+FLIP_TURN = 360.0                     # degrees in a full flip
+FLIP_MIN_H = 0.22                     # torso must be this high for rotation to count as a flip, m
+
 RECOVER_SCALE = np.radians(45.0)      # how far the policy can move each joint from the reference
 # Reference get-up motion for the ORIGINAL robot, found by a cross-entropy search from a face-down start
 # (see README): 10 joint-target waypoints, each [6 joint angles (deg), seconds to move there]. Played open loop
@@ -122,6 +147,7 @@ W.update(air=10.0, rise=50.0, land=2.0,   # jumping: per step fully off the grou
          hop=-5.0, settle=1.0,            # landing: both feet down, no extra hops, body still
          level=2.0, spin=-0.05, symmetry=-2.0)   # natural jump style: torso level, no tumbling, legs in step
 NO_JUMP_PENALTY = 30.0
+W.update(flip_turn=120.0, flip_land=8.0)   # backflip: rotation while airborne, landing on both feet
 W.update(rec_height=2.0, rec_feet=1.5, rec_stand=6.0, rec_air=-1.0)   # recover: height, feet, standing, hops               # a scheduled jump that never left the ground
 TARGET_HEIGHT = 0.42                  # torso height above the ground, m
 FALL_UP, FALL_HEIGHT = 0.6, 0.25      # fallen if the torso up-vector z < 0.6 or the torso is below 25 cm
@@ -290,7 +316,7 @@ class BipedEnv(gym.Env):
         seed           seed of the environment's random number generator (reset(seed=...) also sets it)
         """
         super().__init__()
-        assert task in ("stand", "walk", "jump", "recover")
+        assert task in ("stand", "walk", "jump", "recover", "flip")
         self.task = task
         self.render_mode, self.max_steps = render_mode, max_steps
         self.cmd_vx_range, self.cmd_yaw_range, self.yaw_zero_prob = cmd_vx, cmd_yaw, yaw_zero_prob
@@ -336,7 +362,8 @@ class BipedEnv(gym.Env):
         # recover needs a wider range than walking (the legs must reach far from the stand pose), but not the
         # whole joint range: with the full range the exploration noise alone is tens of degrees per step and
         # knocks the robot over before it can learn anything.
-        self.residual_scale = np.full(6, RECOVER_SCALE if task == "recover" else RESIDUAL_SCALE)
+        self.residual_scale = np.full(6, RECOVER_SCALE if task == "recover" else
+                                      FLIP_SCALE if task == "flip" else RESIDUAL_SCALE)
         self.torso = m.body("torso").id
         self.sites = [m.site("sole_L").id, m.site("sole_R").id]
         self.sid = {s: m.sensor(s).id for s in ("imu_gyro", "torso_up", "torso_vel", "touch_L", "touch_R")}
@@ -371,6 +398,9 @@ class BipedEnv(gym.Env):
         self.shove = None                    # recover task: (first step, last step, force vector)
         self.prev_z = 0.0                    # recover task: torso height one step ago (progress reward)
         self.recover_q0 = self.q_stand.copy()   # recover task: joint angles the reference starts from
+        self.flip_rot = 0.0                  # flip task: degrees of torso rotation accumulated while airborne
+        self.flip_prev_ang = None
+        self._flip_rot_prev = 0.0
 
     # ================================================================== commands and reference gait
     def set_command(self, vx=None, yaw=None, gait_on=None):
@@ -391,6 +421,15 @@ class BipedEnv(gym.Env):
         It only lifts and lowers the feet; moving forward and turning is left for the policy to learn.
         """
         q = self.q_stand.copy()
+        if self.task == "flip":                    # hold still, take off along the reference, then stand pose
+            t = self.steps - FLIP_START
+            if t < 0 or self.steps >= FLIP_PLAN_END:
+                return q
+            k, t0 = 0, 0
+            while t >= t0 + FLIP_PLAN_N[k]:
+                t0 += FLIP_PLAN_N[k]; k += 1
+            prev = q if k == 0 else FLIP_PLAN_Q[k - 1]
+            return prev + (FLIP_PLAN_Q[k] - prev) * (t - t0 + 1) / FLIP_PLAN_N[k]
         if self.task == "recover":                 # follow the reference get-up, then hold the stand pose
             t = self.steps
             if t >= RECOVER_PLAN_END:
@@ -678,12 +717,28 @@ class BipedEnv(gym.Env):
         if self.jump_t >= 0:                   # during a jump the clock shows its progress (0 -> 1)
             self.air_steps += self.airborne() and self._sensor("torso_up")[2] > 0.8
             self.phase = min(1.0, (self.jump_t + 1) / self.jump_steps)
+        if self.task == "flip":
+            self.phase = min(1.0, max(0.0, (self.steps - FLIP_START) / max(1, FLIP_PLAN_END - FLIP_START)))
+            # Rotation counts only while genuinely in the air (clear of the floor AND above FLIP_MIN_H), and it
+            # is summed SIGNED, so rocking back and forth cancels out instead of adding up. Both matter: with an
+            # absolute per-step sum and no height gate, the policy learned to thrash on the ground and collected
+            # 2400 "degrees" without ever leaving it.
+            R = self.data.xmat[self.torso].reshape(3, 3)
+            ang = np.arctan2(-R[2, 0], R[2, 2])        # torso pitch
+            if self.airborne() and self.data.qpos[2] > FLIP_MIN_H:
+                if self.flip_prev_ang is not None:
+                    d_ang = (ang - self.flip_prev_ang + np.pi) % (2 * np.pi) - np.pi
+                    self.flip_rot += np.degrees(d_ang)
+                self.flip_prev_ang = ang
+            else:
+                self.flip_prev_ang = None
 
         reward, info = self._reward(action)
         self.prev_action = action
         up = self._sensor("torso_up")[2]       # 1 = upright, 0 = lying on its side
         z = self.data.qpos[2] - self.ground()
-        fell = bool(up < FALL_UP or z < FALL_HEIGHT) and self.task != "recover"   # recover: never ends early
+        # recover and flip run to the end of the episode: both spend time upside down on purpose
+        fell = bool(up < FALL_UP or z < FALL_HEIGHT) and self.task not in ("recover", "flip")
         if fell:
             reward -= FALL_PENALTY
         truncated = self.steps >= self.max_steps
@@ -758,7 +813,22 @@ class BipedEnv(gym.Env):
         rew["torque"] = W["torque"] * np.sum(d.actuator_force ** 2)
         rew["slip"] = W["slip"] * np.sum(contact * np.linalg.norm(fvel[:, :2], axis=1))   # speed of feet on the ground
 
-        if self.task == "recover":
+        if self.task == "flip":
+            # Backflip: paid for turning while airborne, and for standing afterwards scaled by how much of the
+            # turn was completed, so spinning without landing and landing without spinning both pay little.
+            del rew["height"], rew["upright"], rew["alive"]
+            # Rotation is paid up to one full turn and no further: uncapped, the policy found it could bank a
+            # second flip (811 deg) more easily than landing the first, and spun twice before crashing.
+            spun = min(abs(self.flip_rot), FLIP_TURN)   # net turn in one direction, either way round
+            turn = spun / FLIP_TURN
+            rew["flip_turn"] = W["flip_turn"] * (spun - self._flip_rot_prev) / FLIP_TURN
+            self._flip_rot_prev = spun
+            if self.steps > FLIP_PLAN_END:
+                # mean of the two foot contacts, not the product: landing on one foot still earns something,
+                # so there is a gradient towards getting the second one down
+                rew["flip_land"] = (W["flip_land"] * turn * np.exp(-((z - TARGET_HEIGHT) / 0.06) ** 2)
+                                    * max(0.0, up[2]) ** 3 * float(np.mean(contact)))
+        elif self.task == "recover":
             # Getting up. No credit for lying or propping: the height reward starts at RECOVER_MIN_H, and the
             # upright/alive terms are replaced, so a comfortable half-collapsed pose is worth nothing.
             del rew["height"], rew["upright"], rew["alive"]
@@ -842,7 +912,7 @@ class BipedEnv(gym.Env):
 if __name__ == "__main__":
     # Quick self-test: hold the reference trajectory (zero residual) and check the observations.
     # Without a trained policy the robot falls within a few seconds when walking; that is expected.
-    for task, terrain in (("stand", "flat"), ("walk", "flat"), ("walk", "stairs"), ("jump", "flat"), ("walk", "snow"), ("recover", "flat"), ("walk", "slope")):
+    for task, terrain in (("stand", "flat"), ("walk", "flat"), ("walk", "stairs"), ("jump", "flat"), ("walk", "snow"), ("recover", "flat"), ("walk", "slope"), ("flip", "flat")):
         env = BipedEnv(task=task, terrain=terrain, height_scan=(terrain in ("stairs", "slope")))
         obs, _ = env.reset(seed=0)
         n, ret = 0, 0.0

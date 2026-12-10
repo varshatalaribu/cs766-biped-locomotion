@@ -86,6 +86,10 @@ class Recorder:
         """The status line at the top of the video: time, mode, steps taken, and heading or stair number."""
         env = self.env
         mode = "WALK  %.2f m/s" % env.cmd[0] if env.cmd[2] > 0.5 else "STAND"
+        if env.task == "flip":
+            up = env._sensor("torso_up")[2]
+            return "t = %5.1f s   %s   turned %3.0f deg of 360   torso %.0f cm" % (
+                t, "AIRBORNE" if env.airborne() else "ON THE GROUND", env.flip_rot, 100 * env.data.qpos[2])
         if env.task == "recover":
             up = env._sensor("torso_up")[2]
             stood = up > 0.9 and env.data.qpos[2] > 0.38
@@ -301,6 +305,10 @@ def main():
         top = d.qpos[0] > STAIR_X0 + N_STEPS * STEP_DEPTH + 0.1 and not fell   # 10 cm onto the top landing
         print(f"stairs: {env.stair_h * 100:.1f} cm steps | highest stair reached {round(env.ground() / env.stair_h)}/{N_STEPS} "
               f"| reached the top landing: {top}")
+    if env.task == "flip":
+        up = env._sensor("torso_up")[2]
+        print(f"turned {env.flip_rot:.0f} deg of 360 | landed on its feet: "
+              f"{up > 0.9 and d.qpos[2] > 0.38} | torso {100*d.qpos[2]:.0f} cm")
     if env.task == "recover":
         up = env._sensor("torso_up")[2]
         print(f"got up and stood: {up > 0.9 and d.qpos[2] > 0.38} | torso {100*d.qpos[2]:.0f} cm | "

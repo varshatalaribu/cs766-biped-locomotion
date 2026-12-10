@@ -1,0 +1,6 @@
+{
+  "task": "flip",
+  "push": false,
+  "randomize": true,
+  "max_steps": 250
+}

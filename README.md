@@ -42,6 +42,7 @@ manual input or repositioning is used at any point.
 | Stairs | `models/stairs2/best_model.zip` | 2.0 cm steps 20/20, 2.5 cm 19/20, 3.0 cm 16/20 |
 | Jump | `models/jump_natural/best_model.zip` | 60/60 landings standing, 0.13 s fully airborne |
 | Fall recovery | `models/recover3/best_model.zip` | 18/20 get-ups from lying face down |
+| Backflip | `models/flip/best_model.zip` | 17/20 full flips landed standing; 369° of rotation, 0.78 s airborne |
 | Walking on snow | `models/snow/latest.zip` | 9/10 runs on packed snow, where the flat-ground policy manages 0/10 |
 | Walking up a hill | `models/slope/latest.zip` | 9/10 reach the top of a 10° ramp |
 
@@ -67,6 +68,7 @@ python play.py models/turn/latest.zip --turn-demo --record videos/turn_demo.mp4 
 python play.py models/stairs2/best_model.zip --demo --no-stop --stairs 2.5 --record videos/stairs_demo.mp4 --seconds 25
 python play.py models/jump_natural/best_model.zip --jump-demo --record videos/jump_natural_demo.mp4 --seconds 12
 python play.py models/recover3/best_model.zip --record videos/recover_demo.mp4 --seconds 10
+python play.py models/flip/best_model.zip --record videos/flip_demo.mp4 --seconds 5
 python play.py models/snow/latest.zip --demo --snow 0.4 --record videos/snow_demo.mp4 --seconds 20
 python play.py models/slope/latest.zip --demo --no-stop --no-push --slope 8 --record videos/slope_demo.mp4 --seconds 17
 ```
@@ -85,6 +87,7 @@ python train.py --task stairs --init models/walk/latest.zip --keep-std --lr 1e-4
 python train.py --task snow  --init models/walk/latest.zip --keep-std --lr 1e-4
 python train.py --task slope --init models/stairs2/best_model.zip --keep-std --lr 1e-4
 python train.py --task jump_natural --init models/stand/best_model.zip --keep-std
+python train.py --task flip --init models/stand/best_model.zip
 python train.py --task recover
 ```
 
@@ -105,8 +108,8 @@ python train.py --task recover --name recover3 --init models/recover2/best_model
 
 The policy outputs six joint-angle offsets that are added to a reference pose and sent to the robot's position
 servos, rather than commanding joint angles directly. Standing uses a fixed reference pose, walking uses a
-stepping rhythm driven by a gait clock, and jumping and fall recovery use fixed motion sequences found by
-search. The observation has 37 values: torso orientation and rotation rate, joint positions and velocities, the
+stepping rhythm driven by a gait clock, and jumping, fall recovery and the backflip use fixed motion sequences
+found by search. The observation has 37 values: torso orientation and rotation rate, joint positions and velocities, the
 previous action, body-frame velocity, foot contacts, the gait clock, and the commanded speed and turn rate.
 Rewards combine staying upright and at the right height with tracking the commanded velocity, keeping foot
 contacts in step with the gait clock, and penalties for slipping, drifting sideways, and jerky motion.
@@ -117,12 +120,19 @@ pushes, so it does not depend on exact physics values.
 Stairs and hills add a five-point height scan of the ground ahead of the robot. A policy without it tripped on
 step edges and did not improve with training.
 
-Jumping and fall recovery both begin with a cross-entropy search over sequences of joint targets, run on the
-simulator without any policy. For jumping, the search finds a crouch-and-extend motion that leaves the ground
-but cannot land upright. For fall recovery, it finds a motion that rolls the robot from lying face down into an
-upright crouch and then throws it to standing height, overshooting and toppling over. In both cases the policy
-is then trained to correct that motion, which is what turns an unreliable open-loop trajectory into a
-repeatable behaviour.
+Jumping, fall recovery and the backflip all begin with a cross-entropy search over sequences of joint targets,
+run on the simulator without any policy. For jumping, the search finds a crouch-and-extend motion that leaves
+the ground but cannot land upright. For fall recovery, it finds a motion that rolls the robot from lying face
+down into an upright crouch and then throws it to standing height, overshooting and toppling over. For the
+backflip, it finds a take-off that turns about 377° and lands on its back. In each case the policy is then
+trained to correct that motion, which is what turns an unreliable open-loop trajectory into a repeatable
+behaviour.
+
+The backflip depends on tucking. Folding the legs in mid-air cuts the robot's pitch inertia to about 57% of its
+standing value, so the same push off the ground spins it roughly 1.75 times faster. Take-offs searched without
+a tuck top out near 245° of rotation, which is not enough for a flip; with one they reach 377°. The flip and
+fall-recovery policies are both warm-started from the standing policy, which already knows how to absorb a
+landing and balance; trained from scratch, the flip policy rotated correctly but never landed.
 
 ## Repository layout
 

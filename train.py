@@ -18,6 +18,7 @@ stand -> walk -> turn, walk -> stairs -> stairs2, and stand -> jump.
   python train.py --task jump_natural --init models/stand/best_model.zip --keep-std   # natural-looking squat jump
   python train.py --task snow --init models/walk/latest.zip --keep-std --lr 1e-4   # walking on snow (extra)
   python train.py --task slope --init models/stairs2/best_model.zip --keep-std --lr 1e-4   # walking over a hill (extra)
+  python train.py --task flip                      # backflip (bonus)
   python train.py --task recover                   # fall recovery, original robot (long: stop with Ctrl+C any time)
 
 --resume  continues the same run: same weights, optimizer, normalizer, learning rate and environment settings
@@ -78,6 +79,9 @@ TASKS = {
     "slope": (dict(task="walk", terrain="slope", slope_angles=(0.0, 4.0, 6.0, 8.0, 8.0, 10.0, 10.0, 12.0),
                    stair_start=(-0.5, 2.8), mode_probs=(0.35, 0.05), height_scan=True,
                    cmd_vx=(0.15, 0.25), push=True, push_force=(0.5, 1.5), randomize=True), 1e7),
+    # Backflip: stand, take off along the reference found by search (biped_env.FLIP_PLAN) with a +-45 deg
+    # residual, and land on both feet. 5 s episodes. Trained from scratch; needs a long run.
+    "flip": (dict(task="flip", push=False, randomize=True, max_steps=250), 1e8),
     # Fall recovery on the ORIGINAL robot. Starts lying face down and follows the reference get-up found by
     # search (biped_env.RECOVER_PLAN) with a +-45 deg residual on top; 8 s episodes. Needs a long run.
     "recover": (dict(task="recover", push=False, randomize=True, max_steps=400), 1e8),
@@ -85,9 +89,9 @@ TASKS = {
     "recover2": (dict(task="recover", push=False, randomize=True, max_steps=400), 3e7),
 }
 # starting exploration noise (log of the action std) for tasks trained from scratch; default -2 (std ~0.14)
-TASK_LOG_STD = {"recover": -1.6}          # std ~0.2: enough to explore without wrecking the warm start
+TASK_LOG_STD = {"recover": -1.6, "flip": -1.6}          # std ~0.2: enough to explore without wrecking the warm start
 # entropy bonus, default 0. recover: keeps the noise from collapsing before a way up is found
-TASK_ENT = {"recover": 0.001}
+TASK_ENT = {"recover": 0.001, "flip": 0.001}
 
 
 def normalizer_path(model_path):
